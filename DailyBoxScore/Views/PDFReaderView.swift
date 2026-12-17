@@ -103,22 +103,37 @@ struct PDFReaderScreen: View {
             isPrinting = false
         }
         // iPad shows the print options as a popover, which needs an
-        // anchor; iPhone shows them as a sheet.
-        if UIDevice.current.userInterfaceIdiom == .pad, let window = Self.keyWindow() {
-            let rect = CGRect(x: window.bounds.midX, y: window.bounds.maxY - 40,
+        // anchor on the screen in front (this reader); iPhone shows
+        // them as a sheet.
+        let shown: Bool
+        if UIDevice.current.userInterfaceIdiom == .pad, let view = Self.frontView() {
+            let rect = CGRect(x: view.bounds.midX, y: view.bounds.maxY - 60,
                               width: 1, height: 1)
-            controller.present(from: rect, in: window, animated: true, completionHandler: done)
+            shown = controller.present(from: rect, in: view, animated: true, completionHandler: done)
         } else {
-            controller.present(animated: true, completionHandler: done)
+            shown = controller.present(animated: true, completionHandler: done)
+        }
+        // If the dialog could not open, the completion never runs.
+        if !shown {
+            isPrinting = false
         }
     }
 
-    /// The app's key window, used as the iPad popover anchor.
-    private static func keyWindow() -> UIWindow? {
-        UIApplication.shared.connectedScenes
+    /// The view of the screen in front (the reader, shown over the
+    /// app), used as the iPad popover anchor.
+    private static func frontView() -> UIView? {
+        let window = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .flatMap { $0.windows }
             .first { $0.isKeyWindow }
+        var front = window?.rootViewController
+        while let next = front?.presentedViewController, !next.isBeingDismissed {
+            front = next
+        }
+        if let view = front?.view {
+            return view
+        }
+        return window
     }
 }
 
@@ -183,6 +198,7 @@ struct TodayPaperView: View {
         case loading
         case ready(URL)
         case notUp
+        case noPaper
         case failed
     }
 
@@ -202,6 +218,10 @@ struct TodayPaperView: View {
         case .notUp:
             message(title: "Today's paper isn't up yet",
                     detail: "The paper for \(label) isn't posted yet. Please try again in a few minutes.")
+        case .noPaper:
+            message(title: "No paper for \(label)",
+                    detail: "There were no games that day, so there's no paper.",
+                    canRetry: false)
         case .failed:
             message(title: "Couldn't get the paper",
                     detail: "Check your connection and try again.")
@@ -228,7 +248,7 @@ struct TodayPaperView: View {
         return output.string(from: date)
     }
 
-    private func message(title: String, detail: String) -> some View {
+    private func message(title: String, detail: String, canRetry: Bool = true) -> some View {
         NavigationStack {
             VStack(spacing: 14) {
                 Text(title)
@@ -238,10 +258,12 @@ struct TodayPaperView: View {
                     .font(.system(.body, design: .serif))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                Button("Try Again") {
-                    phase = .loading
+                if canRetry {
+                    Button("Try Again") {
+                        phase = .loading
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
-                .buttonStyle(.borderedProminent)
             }
             .padding(24)
             .frame(maxWidth: 480)
@@ -253,7 +275,14 @@ struct TodayPaperView: View {
     private func find() async {
         await feed.load()
         guard let edition = feed.editions.first(where: { $0.date == request.date }) else {
-            phase = feed.errorMessage == nil ? .notUp : .failed
+            if feed.errorMessage != nil {
+                phase = .failed
+            } else if let newest = feed.editions.first?.date, newest > request.date {
+                // A newer paper exists, so this day had no games.
+                phase = .noPaper
+            } else {
+                phase = .notUp
+            }
             return
         }
         do {

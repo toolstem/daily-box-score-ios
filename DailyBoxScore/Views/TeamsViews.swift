@@ -430,11 +430,19 @@ struct TeamDetailView: View {
                 let scores = try await feed.boxScores(
                     forDate: game.date, expectedCodes: [ownCode, game.opp])
                 // Match by teams: ha == "vs" means we're home, else away.
-                let match = scores.first {
+                let candidates = scores.filter {
                     game.ha == "vs"
                         ? ($0.home.abbrev == ownCode && $0.away.abbrev == game.opp)
                         : ($0.away.abbrev == ownCode && $0.home.abbrev == game.opp)
                 }
+                // A doubleheader has two games with the same teams: pick
+                // the one whose score matches this row.
+                let byScore = candidates.first { box in
+                    let ours = game.ha == "vs" ? box.linescore.hR : box.linescore.aR
+                    let theirs = game.ha == "vs" ? box.linescore.aR : box.linescore.hR
+                    return ours != nil && ours == game.scored && theirs == game.allowed
+                }
+                let match = byScore ?? candidates.first
                 if let match {
                     selectedDateLabel = game.label
                     selectedPdfURL = game.pdfURL

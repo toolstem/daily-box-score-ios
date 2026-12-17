@@ -217,7 +217,11 @@ class FeedService: ObservableObject {
             }
             let feed = try JSONDecoder().decode(TeamsFeed.self, from: data)
             currentTeamsFeed = feed.teams
-            if let season = feed.teams.first?.season, Self.isSeasonYear(season) {
+            // Any four-digit year from 1901 on: the phone's clock is
+            // not trusted to bound the current season.
+            if let season = feed.teams.first?.season, season.count == 4,
+               season.allSatisfy({ $0.isASCII && $0.isNumber }),
+               let year = Int(season), year >= Self.firstTeamsSeason {
                 currentTeamsSeason = season
             }
             // The Season wheel may have moved on while this loaded.
@@ -289,12 +293,19 @@ class FeedService: ObservableObject {
                   feed.teams.allSatisfy({ $0.season == season }) else {
                 throw URLError(.cannotParseResponse)
             }
+            // Keep a few recent seasons (about 1 MB each), not all.
+            if pastSeasonFeeds.count >= 6 {
+                pastSeasonFeeds.removeAll()
+            }
             pastSeasonFeeds[season] = feed
             if teamsSeason == season {
                 applyPastSeason(feed)
             }
         } catch {
-            if teamsSeason == season {
+            // A cancelled load (the wheel moved on) is not an error.
+            let cancelled = error is CancellationError
+                || (error as? URLError)?.code == .cancelled
+            if teamsSeason == season && !cancelled {
                 teamsErrorMessage = "Couldn't load the \(season) season. Check your connection and try again."
             }
         }

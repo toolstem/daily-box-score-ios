@@ -65,9 +65,10 @@ The app is built free-first, with the purchase plumbing already in place:
    you choose). Use a new product ID each season (`...season2028`, etc.).
 2. In `DailyBoxScore/Services/StoreManager.swift`, flip `paywallEnabled`
    from `false` to `true`.
-3. For testing purchases before launch, Xcode can use the included
-   `Configuration.storekit` file: in the scheme editor (Product → Scheme →
-   Edit Scheme → Run), set "StoreKit Configuration" to that file.
+3. For testing purchases before launch, create a local StoreKit
+   configuration file in Xcode (the old test file was removed in 1.1.0 so
+   nothing test-only ships) and pick it in the scheme editor (Product →
+   Scheme → Edit Scheme → Run → "StoreKit Configuration").
 
 While `paywallEnabled` is false, everything is unlocked and no store UI
 appears anywhere in the app.
