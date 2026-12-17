@@ -145,6 +145,8 @@ class FeedService: ObservableObject {
                 throw URLError(.badServerResponse)
             }
             // Validate before caching so a bad download isn't stored.
+            // A day's box scores are well under 1 MB.
+            guard data.count < 5_000_000 else { throw URLError(.dataLengthExceedsMaximum) }
             let scores = try JSONDecoder().decode([BoxScoreGame].self, from: data)
             try? data.write(to: dest, options: .atomic)
             return scores
@@ -279,7 +281,9 @@ class FeedService: ObservableObject {
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                 throw URLError(.badServerResponse)
             }
-            // Validate before keeping it: right season, teams, groups.
+            // Validate before keeping it: size, right season, teams, groups.
+            // A season file is about 1.3 MB at most.
+            guard data.count < 5_000_000 else { throw URLError(.dataLengthExceedsMaximum) }
             let feed = try JSONDecoder().decode(SeasonTeamsFeed.self, from: data)
             guard feed.season == season, !feed.teams.isEmpty, !feed.groups.isEmpty,
                   feed.teams.allSatisfy({ $0.season == season }) else {
