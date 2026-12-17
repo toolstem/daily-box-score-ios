@@ -104,8 +104,13 @@ class FeedService: ObservableObject {
               Self.isAllowedFeedURL(url) else {
             throw URLError(.unsupportedURL)
         }
-        let (data, response) = try await URLSession.shared.data(from: url)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+        // Short timeout: these names are an optional caption, so a weak
+        // connection must not hold up opening the game page.
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 4
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+              data.count <= 2_000_000 else {
             throw URLError(.badServerResponse)
         }
         return try JSONDecoder().decode([GameEntry].self, from: data)

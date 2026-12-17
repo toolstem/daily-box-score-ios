@@ -500,6 +500,7 @@ struct TeamDetailView: View {
     /// Away and home full names from that date's games index, matched by
     /// team codes. Both games of a doubleheader carry the same names, so
     /// the first match is right. Nil names if the index can't be read.
+    @MainActor
     private func fullNames(date: String, away: String?, home: String?) async
         -> (away: String?, home: String?) {
         guard let away, let home,
