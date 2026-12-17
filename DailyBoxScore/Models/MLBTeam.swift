@@ -119,10 +119,11 @@ struct MLBTeam: Identifiable, Codable, Hashable {
         return club
     }
 
-    /// A short caption naming today's club when the name in the paper is
-    /// an older one, e.g. "Red Sox today" under the 1901 Boston Americans,
-    /// or "Los Angeles Dodgers today" under the Brooklyn Dodgers. Returns
-    /// nil when the old name matches today's, so nothing extra is shown.
+    /// A short note naming today's club when the name in the paper is
+    /// an older one, in the football app's format: "(now Boston Red Sox)"
+    /// under the 1901 Boston Americans, or "(now Los Angeles Dodgers)"
+    /// under the Brooklyn Dodgers. Returns nil when the old name matches
+    /// today's, so nothing extra is shown.
     static func todayCaption(code: String?, franchise: String?,
                              nickname: String?, fullName: String?) -> String? {
         guard let club = today(code: code, franchise: franchise, nickname: nickname) else {
@@ -130,14 +131,14 @@ struct MLBTeam: Identifiable, Codable, Hashable {
         }
         let nick = nickname ?? ""
         if !nick.isEmpty, !isSameName(nick, club: club) {
-            return "\(club.name) today"
+            return "(now \(club.fullName))"
         }
         // Same nickname: the city may have changed (Brooklyn to Los
         // Angeles). Skip names with no city, such as plain "Athletics".
         if let full = fullName, !full.isEmpty,
            simplified(full) != simplified(nick),
            simplified(full) != simplified(club.fullName) {
-            return "\(club.fullName) today"
+            return "(now \(club.fullName))"
         }
         return nil
     }

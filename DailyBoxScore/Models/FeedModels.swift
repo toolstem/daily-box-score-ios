@@ -116,7 +116,7 @@ struct TeamEntry: Codable, Identifiable {
         MLBTeam.today(code: abbrev, franchise: franchise, nickname: nick)
     }
 
-    /// "Red Sox today" under an older name, else nil.
+    /// "(now Boston Red Sox)" under an older name, else nil.
     var todayCaption: String? {
         MLBTeam.todayCaption(code: abbrev, franchise: franchise,
                              nickname: nick, fullName: name)
@@ -152,7 +152,9 @@ struct SeasonTeamsFeed: Codable {
 
 /// One game inside an edition, as published in feed/games_<date>.json.
 /// `page` is the 1-based page of the PDF this game's box score is printed on.
-struct GameEntry: Codable, Identifiable {
+/// Not Identifiable on purpose: a doubleheader has two entries with the
+/// same teams, so lists key these by their position in the edition.
+struct GameEntry: Codable {
     let awayName: String?
     let awayTeam: String?
     let awayAbbrev: String?
@@ -167,10 +169,6 @@ struct GameEntry: Codable, Identifiable {
     let awayFranchise: String?
     let homeFranchise: String?
 
-    var id: String {
-        "\(awayAbbrev ?? "A")@\(homeAbbrev ?? "H")"
-    }
-
     func involves(abbrev: String) -> Bool {
         awayToday?.abbrev == abbrev || homeToday?.abbrev == abbrev
     }
@@ -180,7 +178,7 @@ struct GameEntry: Codable, Identifiable {
     var awayToday: MLBTeam? { MLBTeam.today(code: awayAbbrev, franchise: awayFranchise, nickname: awayTeam) }
     var homeToday: MLBTeam? { MLBTeam.today(code: homeAbbrev, franchise: homeFranchise, nickname: homeTeam) }
 
-    /// "Red Sox today" when the away name is an older one, else nil.
+    /// "(now Boston Red Sox)" when the away name is an older one, else nil.
     var awayTodayCaption: String? {
         MLBTeam.todayCaption(code: awayAbbrev, franchise: awayFranchise,
                              nickname: awayTeam, fullName: awayName)

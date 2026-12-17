@@ -2,7 +2,9 @@ import SwiftUI
 
 /// All 30 clubs grouped by league and division, with favorites pinned to
 /// the top. The standard Teams tab: one tab, no separate My Teams tab.
-/// A star on every row toggles the favorite. Favorite rows match the
+/// Favorites rows carry a filled star that removes the favorite; the
+/// league and division rows show an empty star only for clubs that are
+/// not favorites yet, so a favorite is not starred twice. Favorite rows match the
 /// football app: abbreviation, full name, and season W-L record only.
 /// Tapping any row, favorite or not, opens that team's season log.
 /// A Standings row at the top opens the division tables, like football.
@@ -157,7 +159,7 @@ struct TeamsListView: View {
         if !favoriteTeams.isEmpty {
             Section {
                 ForEach(favoriteTeams) { team in
-                    teamRow(team)
+                    teamRow(team, inFavorites: true)
                 }
             } header: {
                 SectionHeading(text: "Favorites")
@@ -166,7 +168,7 @@ struct TeamsListView: View {
         ForEach(MLBTeam.standingsGroups, id: \.title) { group in
             Section {
                 ForEach(group.teams) { team in
-                    teamRow(team)
+                    teamRow(team, inFavorites: false)
                 }
             } header: {
                 SectionHeading(text: group.title)
@@ -174,7 +176,7 @@ struct TeamsListView: View {
         }
     }
 
-    private func teamRow(_ team: MLBTeam) -> some View {
+    private func teamRow(_ team: MLBTeam, inFavorites: Bool) -> some View {
         NavigationLink(destination: TeamDetailView(abbrev: team.abbrev)) {
             HStack {
                 Text(team.abbrev)
@@ -188,7 +190,9 @@ struct TeamsListView: View {
                         .font(.system(.caption, design: .serif))
                         .foregroundStyle(.secondary)
                 }
-                starButton(for: team, name: team.fullName)
+                if inFavorites || !favorites.isFavorite(team) {
+                    starButton(for: team, name: team.fullName)
+                }
             }
             .padding(.vertical, 4)
         }
@@ -202,7 +206,7 @@ struct TeamsListView: View {
         if !favoriteEntries.isEmpty {
             Section {
                 ForEach(favoriteEntries) { entry in
-                    pastTeamRow(entry)
+                    pastTeamRow(entry, inFavorites: true)
                 }
             } header: {
                 SectionHeading(text: "Favorites")
@@ -211,7 +215,7 @@ struct TeamsListView: View {
         ForEach(feed.teamGroups ?? [], id: \.title) { group in
             Section {
                 ForEach(pastEntries(in: group)) { entry in
-                    pastTeamRow(entry)
+                    pastTeamRow(entry, inFavorites: false)
                 }
             } header: {
                 SectionHeading(text: group.title)
@@ -226,9 +230,9 @@ struct TeamsListView: View {
     }
 
     /// The season's name (e.g. Brooklyn Dodgers), its record, and a
-    /// grey "Los Angeles Dodgers today" line when the name has changed.
-    /// The star favorites today's club.
-    private func pastTeamRow(_ entry: TeamEntry) -> some View {
+    /// grey "(now Los Angeles Dodgers)" line when the name has changed,
+    /// as in the football app. The star favorites today's club.
+    private func pastTeamRow(_ entry: TeamEntry, inFavorites: Bool) -> some View {
         NavigationLink(destination: TeamDetailView(abbrev: entry.abbrev)) {
             HStack {
                 Text(entry.abbrev)
@@ -239,7 +243,7 @@ struct TeamsListView: View {
                         .font(.system(.body, design: .serif))
                     if let caption = entry.todayCaption {
                         Text(caption)
-                            .font(.caption2)
+                            .font(.system(.caption, design: .serif))
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -249,7 +253,8 @@ struct TeamsListView: View {
                         .font(.system(.caption, design: .serif))
                         .foregroundStyle(.secondary)
                 }
-                if let today = entry.todayTeam {
+                if let today = entry.todayTeam,
+                   inFavorites || !favorites.isFavorite(today) {
                     starButton(for: today, name: today.fullName)
                 }
             }
@@ -334,7 +339,7 @@ struct TeamDetailView: View {
                         // Indexed, so two games with the same date and
                         // score (a doubleheader) never share an id.
                         ForEach(shown.indices, id: \.self) { index in
-                            gameRow(shown[index])
+                            gameRow(shown[index], twinsBefore: Self.twinsBefore(index, in: shown))
                         }
                     } header: {
                         SectionHeading(
@@ -383,10 +388,21 @@ struct TeamDetailView: View {
         }
     }
 
+    /// How many earlier rows are the same game on paper: same date,
+    /// opponent, side and score. Nonzero only for the second game of a
+    /// doubleheader that ended with the same score as the first.
+    static func twinsBefore(_ index: Int, in games: [TeamGame]) -> Int {
+        let game = games[index]
+        return games[..<index].filter {
+            $0.date == game.date && $0.opp == game.opp && $0.ha == game.ha
+                && $0.scored == game.scored && $0.allowed == game.allowed
+        }.count
+    }
+
     @ViewBuilder
-    private func gameRow(_ game: TeamGame) -> some View {
+    private func gameRow(_ game: TeamGame, twinsBefore: Int) -> some View {
         Button {
-            openBoxScore(for: game)
+            openBoxScore(for: game, twinsBefore: twinsBefore)
         } label: {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
@@ -419,7 +435,7 @@ struct TeamDetailView: View {
         .disabled(isDownloading)
     }
 
-    private func openBoxScore(for game: TeamGame) {
+    private func openBoxScore(for game: TeamGame, twinsBefore: Int) {
         Task {
             isDownloading = true
             defer { isDownloading = false }
@@ -436,13 +452,18 @@ struct TeamDetailView: View {
                         : ($0.away.abbrev == ownCode && $0.home.abbrev == game.opp)
                 }
                 // A doubleheader has two games with the same teams: pick
-                // the one whose score matches this row.
-                let byScore = candidates.first { box in
+                // the one whose score matches this row. When both games
+                // ended with the same score, the log and the box score
+                // file are both in game order, so the second such row
+                // opens the second such game.
+                let byScore = candidates.filter { box in
                     let ours = game.ha == "vs" ? box.linescore.hR : box.linescore.aR
                     let theirs = game.ha == "vs" ? box.linescore.aR : box.linescore.hR
                     return ours != nil && ours == game.scored && theirs == game.allowed
                 }
-                let match = byScore ?? candidates.first
+                let match = byScore.indices.contains(twinsBefore)
+                    ? byScore[twinsBefore]
+                    : (byScore.first ?? candidates.first)
                 if let match {
                     selectedDateLabel = game.label
                     selectedPdfURL = game.pdfURL

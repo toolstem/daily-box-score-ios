@@ -148,23 +148,16 @@ struct GameDetailView: View {
         }
     }
 
-    /// "Americans: Red Sox today" under the headline when this club
-    /// played under an older name, with a star if today's club is a
-    /// favorite. Shows nothing when the name matches today's.
+    /// "Brooklyn Dodgers (now Los Angeles Dodgers)" under the headline
+    /// when this club played under an older name, as in the football app.
+    /// Shows nothing when the name matches today's.
     @ViewBuilder
     private func todayRow(team: BoxScoreTeam, fullName: String?) -> some View {
         if let caption = MLBTeam.todayCaption(code: team.abbrev, franchise: team.franchise,
                                               nickname: team.name, fullName: fullName) {
-            HStack(spacing: 3) {
-                if let club = MLBTeam.today(code: team.abbrev, franchise: team.franchise, nickname: team.name),
-                   favorites.isFavorite(club) {
-                    Image(systemName: "star.fill")
-                        .accessibilityLabel("Favorite")
-                }
-                Text("\(team.name ?? team.abbrev ?? "Team"): \(caption)")
-            }
-            .font(.system(.caption, design: .serif))
-            .foregroundStyle(.secondary)
+            Text("\(fullName ?? team.name ?? team.abbrev ?? "Team") \(caption)")
+                .font(.system(.caption, design: .serif))
+                .foregroundStyle(.secondary)
         }
     }
 

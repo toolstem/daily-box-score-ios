@@ -18,21 +18,28 @@ struct EditionDetailView: View {
     @State private var isDownloading = false
     @State private var downloadError: String?
     @State private var selectedBoxScore: BoxScoreGame?
+    /// The edition entry behind the open box score, for its PDF page and
+    /// era names. Set together with selectedBoxScore.
+    @State private var selectedEntry: GameEntry?
 
-    private var favoriteGames: [GameEntry] {
+    /// Games are keyed by their position in the edition, never by teams:
+    /// a doubleheader has two entries with the same teams, and a shared
+    /// key made both rows open game 1 and swap scores after Back.
+    private var favoriteIndices: [Int] {
         let favs = Set(favorites.favoriteAbbrevs)
         guard !favs.isEmpty else { return [] }
         // Match on today's club, so a starred Red Sox also finds the 1901
         // Boston Americans and a starred Dodgers finds Brooklyn.
-        return games.filter { game in
-            (game.awayToday.map { favs.contains($0.abbrev) } ?? false)
+        return games.indices.filter { i in
+            let game = games[i]
+            return (game.awayToday.map { favs.contains($0.abbrev) } ?? false)
                 || (game.homeToday.map { favs.contains($0.abbrev) } ?? false)
         }
     }
 
-    private var otherGames: [GameEntry] {
-        let favIDs = Set(favoriteGames.map(\.id))
-        return games.filter { !favIDs.contains($0.id) }
+    private var otherIndices: [Int] {
+        let favs = Set(favoriteIndices)
+        return games.indices.filter { !favs.contains($0) }
     }
 
     var body: some View {
@@ -61,10 +68,11 @@ struct EditionDetailView: View {
                         .disabled(isDownloading)
                     }
 
-                    if !favoriteGames.isEmpty {
+                    let favIndices = favoriteIndices
+                    if !favIndices.isEmpty {
                         Section {
-                            ForEach(favoriteGames) { game in
-                                gameRow(game)
+                            ForEach(favIndices, id: \.self) { index in
+                                gameRow(at: index)
                             }
                         } header: {
                             SectionHeading(text: "Your Teams")
@@ -72,11 +80,11 @@ struct EditionDetailView: View {
                     }
 
                     Section {
-                        ForEach(otherGames) { game in
-                            gameRow(game)
+                        ForEach(otherIndices, id: \.self) { index in
+                            gameRow(at: index)
                         }
                     } header: {
-                        SectionHeading(text: favoriteGames.isEmpty ? "Box Scores" : "All Games")
+                        SectionHeading(text: favIndices.isEmpty ? "Box Scores" : "All Games")
                     }
                 }
             }
@@ -104,9 +112,9 @@ struct EditionDetailView: View {
                 game: boxScore,
                 dateLabel: edition.label,
                 pdfRemoteURL: edition.pdfURL,
-                pdfPage: pageFor(boxScore),
-                awayFullName: entryFor(boxScore)?.awayName,
-                homeFullName: entryFor(boxScore)?.homeName
+                pdfPage: selectedEntry?.page,
+                awayFullName: selectedEntry?.awayName,
+                homeFullName: selectedEntry?.homeName
             )
         }
         .fullScreenCover(isPresented: $showingPDF) {
@@ -125,9 +133,11 @@ struct EditionDetailView: View {
     }
 
     @ViewBuilder
-    private func gameRow(_ game: GameEntry) -> some View {
+    private func gameRow(at index: Int) -> some View {
+        let game = games[index]
         Button {
-            if let boxScore = boxScore(for: game) {
+            if let boxScore = boxScore(forEntryAt: index) {
+                selectedEntry = game
                 selectedBoxScore = boxScore
             } else {
                 // No native data; fall back to the PDF on the game's page.
@@ -154,65 +164,46 @@ struct EditionDetailView: View {
         .buttonStyle(.plain)
     }
 
-    /// The "Red Sox today" line for an older edition: today's club for
-    /// each side whose name has changed, away first, with a star on a
-    /// favorite. Sides whose name is unchanged are left out.
+    /// The football-style note for an older edition: "Dodgers (now Los
+    /// Angeles Dodgers)" for each side whose name has changed, away
+    /// first, joined with a dot. Sides whose name is unchanged are left out.
     private func todayLine(_ game: GameEntry) -> some View {
-        HStack(spacing: 6) {
-            if let caption = game.awayTodayCaption {
-                todayLabel(caption, team: game.awayToday)
-            }
-            if game.awayTodayCaption != nil && game.homeTodayCaption != nil {
-                Text("·")
-            }
-            if let caption = game.homeTodayCaption {
-                todayLabel(caption, team: game.homeToday)
-            }
-        }
-        .font(.caption2)
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
-        .minimumScaleFactor(0.8)
+        let parts = [
+            game.awayTodayCaption.map { "\(game.awayTeam ?? game.awayAbbrev ?? "") \($0)" },
+            game.homeTodayCaption.map { "\(game.homeTeam ?? game.homeAbbrev ?? "") \($0)" },
+        ].compactMap { $0 }
+        return Text(parts.joined(separator: " · "))
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
     }
 
-    private func todayLabel(_ caption: String, team: MLBTeam?) -> some View {
-        HStack(spacing: 2) {
-            if let team, favorites.isFavorite(team) {
-                Image(systemName: "star.fill")
-                    .accessibilityLabel("Favorite")
-            }
-            Text(caption)
-        }
-    }
-
-    /// Match a GameEntry to its full box score by teams. The feed arrays are
-    /// parallel (same order), so the nth entry matches the nth box score
-    /// with those teams — this disambiguates doubleheaders.
-    private func boxScore(for game: GameEntry) -> BoxScoreGame? {
-        let matches = boxScores.filter {
+    /// The full box score for the entry at [index]. The games index and
+    /// the box score file list the same games in the same order, so the
+    /// nth game between two teams on a date is the nth box score between
+    /// them. The score is checked too, in case a file was ever reordered.
+    private func boxScore(forEntryAt index: Int) -> BoxScoreGame? {
+        guard games.indices.contains(index) else { return nil }
+        let game = games[index]
+        let candidates = boxScores.filter {
             $0.away.abbrev == game.awayAbbrev && $0.home.abbrev == game.homeAbbrev
         }
-        guard !matches.isEmpty else { return nil }
-        let entryIndex = games.filter {
+        guard !candidates.isEmpty else { return nil }
+        let occurrence = games[..<index].filter {
             $0.awayAbbrev == game.awayAbbrev && $0.homeAbbrev == game.homeAbbrev
-        }.firstIndex(where: { $0.id == game.id }) ?? 0
-        return matches[min(entryIndex, matches.count - 1)]
-    }
-
-    /// The edition index entry for a box score (same order as the feed),
-    /// used for the full era names such as "Brooklyn Dodgers".
-    private func entryFor(_ boxScore: BoxScoreGame) -> GameEntry? {
-        guard let idx = boxScores.firstIndex(where: { $0.pk == boxScore.pk }),
-              games.indices.contains(idx) else { return nil }
-        let entry = games[idx]
-        guard entry.awayAbbrev == boxScore.away.abbrev,
-              entry.homeAbbrev == boxScore.home.abbrev else { return nil }
-        return entry
-    }
-
-    private func pageFor(_ boxScore: BoxScoreGame) -> Int? {
-        boxScores.firstIndex(where: { $0.pk == boxScore.pk })
-            .flatMap { idx in games.indices.contains(idx) ? games[idx].page : nil }
+        }.count
+        func scoreMatches(_ box: BoxScoreGame) -> Bool {
+            game.awayScore != nil && box.linescore.aR == game.awayScore
+                && box.linescore.hR == game.homeScore
+        }
+        if candidates.indices.contains(occurrence), scoreMatches(candidates[occurrence]) {
+            return candidates[occurrence]
+        }
+        if let byScore = candidates.first(where: scoreMatches) {
+            return byScore
+        }
+        return candidates[min(occurrence, candidates.count - 1)]
     }
 
     private func openPDF() {
