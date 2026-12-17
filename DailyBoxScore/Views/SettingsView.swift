@@ -173,6 +173,20 @@ enum Feedback {
 
     static let maxMessage = 2000
 
+    /// Cuts text to at most `max` UTF-16 units (how the server counts)
+    /// without splitting a character.
+    static func clip(_ text: String, _ max: Int) -> String {
+        var out = ""
+        var used = 0
+        for ch in text {
+            let n = ch.utf16.count
+            if used + n > max { break }
+            out.append(ch)
+            used += n
+        }
+        return out
+    }
+
     static var appVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
     }
@@ -196,12 +210,12 @@ enum Feedback {
     }
 
     /// A loose check that catches typos, not a full email validator.
+    /// The same check the server uses, so a typo shows the hint under
+    /// the email field instead of a failed send.
     static func looksLikeEmail(_ text: String) -> Bool {
-        let parts = text.split(separator: "@", omittingEmptySubsequences: false)
-        guard parts.count == 2, !parts[0].isEmpty, parts[1].contains("."),
-              !parts[1].hasPrefix("."), !parts[1].hasSuffix("."),
-              !text.contains(" "), text.count <= 254 else { return false }
-        return true
+        guard text.count <= 254, !text.contains("..") else { return false }
+        let pattern = "^[A-Za-z0-9._%+'-]{1,64}@[A-Za-z0-9.-]{1,190}\\.[A-Za-z]{2,24}$"
+        return text.range(of: pattern, options: .regularExpression) != nil
     }
 
     enum Kind: String {
@@ -235,13 +249,13 @@ enum Feedback {
                      context: String, elapsedMs: Int) async -> SendResult {
         let payload = Payload(
             app: appID, kind: kind.rawValue,
-            message: String(message.prefix(maxMessage)),
+            message: clip(message, maxMessage),
             email: email,
             appVersion: String(appVersion.prefix(40)),
             build: String(build.prefix(40)),
             os: String(osVersion.prefix(40)),
             device: String(deviceModel.prefix(40)),
-            context: String(context.prefix(300)),
+            context: clip(context, 300),
             website: "",
             elapsedMs: max(0, elapsedMs)
         )
@@ -323,7 +337,7 @@ struct FeedbackFormView: View {
     }
 
     private var remaining: Int {
-        Feedback.maxMessage - message.count
+        Feedback.maxMessage - message.utf16.count
     }
 
     var body: some View {
@@ -349,8 +363,8 @@ struct FeedbackFormView: View {
                             .background(Color(.secondarySystemBackground))
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                             .onChange(of: message) { _, newValue in
-                                if newValue.count > Feedback.maxMessage {
-                                    message = String(newValue.prefix(Feedback.maxMessage))
+                                if newValue.utf16.count > Feedback.maxMessage {
+                                    message = Feedback.clip(newValue, Feedback.maxMessage)
                                 }
                             }
                         if remaining < 200 {
@@ -406,7 +420,7 @@ struct FeedbackFormView: View {
                         .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(trimmedMessage.isEmpty || isSending || didSend)
+                    .disabled(trimmedMessage.utf16.count < 2 || isSending || didSend)
                 }
                 .padding()
                 .frame(maxWidth: 600)
@@ -422,6 +436,7 @@ struct FeedbackFormView: View {
                         Image(systemName: "xmark")
                     }
                     .accessibilityLabel("Close without sending")
+                    .disabled(isSending)
                 }
             }
             .alert("Couldn't send", isPresented: Binding(
@@ -447,8 +462,8 @@ struct FeedbackFormView: View {
         }
     }
 
-    private func send() async {
-        guard !trimmedMessage.isEmpty, !isSending else { return }
+    @MainActor private func send() async {
+        guard trimmedMessage.utf16.count >= 2, !isSending else { return }
         if !trimmedEmail.isEmpty && !Feedback.looksLikeEmail(trimmedEmail) {
             showEmailHint = true
             return
