@@ -396,7 +396,7 @@ struct FeedbackFormView: View {
                         }
                     }
 
-                    Text("Sends your message with the app version, iOS version and device model. Nothing else.")
+                    Text("Also tells us your phone type and software versions, so we can fix problems faster.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
