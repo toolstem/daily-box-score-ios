@@ -92,6 +92,9 @@ struct EditionDetailView: View {
         .navigationTitle(edition.shortLabel)
         .navigationBarTitleDisplayMode(.inline)
         .task {
+            // Coming back from a game re-runs this task; keep the list
+            // already on screen rather than risk emptying it.
+            guard games.isEmpty else { return }
             do {
                 games = try await feed.games(for: edition)
             } catch {
@@ -190,6 +193,9 @@ struct EditionDetailView: View {
             $0.away.abbrev == game.awayAbbrev && $0.home.abbrev == game.homeAbbrev
         }
         guard !candidates.isEmpty else { return nil }
+        let sameTeams = games.filter {
+            $0.awayAbbrev == game.awayAbbrev && $0.homeAbbrev == game.homeAbbrev
+        }.count
         let occurrence = games[..<index].filter {
             $0.awayAbbrev == game.awayAbbrev && $0.homeAbbrev == game.homeAbbrev
         }.count
@@ -203,7 +209,11 @@ struct EditionDetailView: View {
         if let byScore = candidates.first(where: scoreMatches) {
             return byScore
         }
-        return candidates[min(occurrence, candidates.count - 1)]
+        // A box score is missing for one game of a doubleheader: the
+        // position no longer lines up, so open the PDF instead of
+        // guessing the wrong game.
+        guard candidates.count == sameTeams else { return nil }
+        return candidates[occurrence]
     }
 
     private func openPDF() {

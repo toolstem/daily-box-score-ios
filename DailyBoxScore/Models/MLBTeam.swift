@@ -130,15 +130,19 @@ struct MLBTeam: Identifiable, Codable, Hashable {
             return nil
         }
         let nick = nickname ?? ""
+        // The A's official name has no city ("Athletics"), while they
+        // play in Sacramento for now.
+        let todayName = club.abbrev == "ATH" ? club.name : club.fullName
         if !nick.isEmpty, !isSameName(nick, club: club) {
-            return "(now \(club.fullName))"
+            return "(now \(todayName))"
         }
         // Same nickname: the city may have changed (Brooklyn to Los
         // Angeles). Skip names with no city, such as plain "Athletics".
         if let full = fullName, !full.isEmpty,
            simplified(full) != simplified(nick),
-           simplified(full) != simplified(club.fullName) {
-            return "(now \(club.fullName))"
+           simplified(full) != simplified(club.fullName),
+           simplified(full) != simplified(todayName) {
+            return "(now \(todayName))"
         }
         return nil
     }

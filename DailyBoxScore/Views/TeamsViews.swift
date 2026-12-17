@@ -192,6 +192,9 @@ struct TeamsListView: View {
                 }
                 if inFavorites || !favorites.isFavorite(team) {
                     starButton(for: team, name: team.fullName)
+                } else {
+                    // Same width as a star, so records stay lined up.
+                    starButton(for: team, name: team.fullName).hidden()
                 }
             }
             .padding(.vertical, 4)
@@ -253,9 +256,12 @@ struct TeamsListView: View {
                         .font(.system(.caption, design: .serif))
                         .foregroundStyle(.secondary)
                 }
-                if let today = entry.todayTeam,
-                   inFavorites || !favorites.isFavorite(today) {
-                    starButton(for: today, name: today.fullName)
+                if let today = entry.todayTeam {
+                    if inFavorites || !favorites.isFavorite(today) {
+                        starButton(for: today, name: today.fullName)
+                    } else {
+                        starButton(for: today, name: today.fullName).hidden()
+                    }
                 }
             }
             .padding(.vertical, 4)
@@ -461,7 +467,7 @@ struct TeamDetailView: View {
                     let theirs = game.ha == "vs" ? box.linescore.aR : box.linescore.hR
                     return ours != nil && ours == game.scored && theirs == game.allowed
                 }
-                let match = byScore.indices.contains(twinsBefore)
+                let match: BoxScoreGame? = byScore.indices.contains(twinsBefore)
                     ? byScore[twinsBefore]
                     : (byScore.first ?? candidates.first)
                 if let match {
