@@ -48,8 +48,15 @@ struct TeamGame: Codable, Identifiable {
     let series: String?     // e.g. "AL Wild Card, G2"; nil for regular season
     let pdfURL: URL
     let page: Int?
+    /// "W", "L" or "T" (old seasons had ties). Only the per-season files
+    /// (feed/teams_<year>.json) carry it; teams.json leaves it out.
+    let result: String?
+    /// This club's own code in that game, as the box score file prints
+    /// it (e.g. "LAA" before September 2, 1965, then "CAL"). Only the
+    /// per-season files carry it.
+    let code: String?
 
-    var id: String { "\(date)-\(ha)-\(opp)-\(scored ?? -1)x\(allowed ?? -1)" }
+    var id: String { "\(date)-\(ha)-\(opp)-\(scored ?? -1)x\(allowed ?? -1)-\(page ?? 0)" }
 
     /// e.g. "Sep 30, 2026"
     var shortDate: String {
@@ -68,11 +75,17 @@ struct TeamGame: Codable, Identifiable {
     var resultLine: String {
         let s = scored.map(String.init) ?? "-"
         let a = allowed.map(String.init) ?? "-"
-        return "\(won ? "W" : "L") \(s)–\(a)"
+        let letter: String
+        if let result, ["W", "L", "T"].contains(result) {
+            letter = result
+        } else {
+            letter = won ? "W" : "L"
+        }
+        return "\(letter) \(s)–\(a)"
     }
 
     enum CodingKeys: String, CodingKey {
-        case date, label, opp, ha, scored, allowed, won, series, page
+        case date, label, opp, ha, scored, allowed, won, series, page, result, code
         case pdfURL = "pdf_url"
     }
 }
@@ -85,8 +98,29 @@ struct TeamEntry: Codable, Identifiable {
     let wins: Int
     let losses: Int
     let games: [TeamGame]
+    /// The rest are only in the per-season files (feed/teams_<year>.json).
+    let ties: Int?
+    /// Today's club code, e.g. "LAD" for the Brooklyn Dodgers. "BLA"
+    /// (the defunct 1901-02 Orioles) is not a club today.
+    let franchise: String?
+    /// Nickname in that season, e.g. "Superbas".
+    let nick: String?
+    let league: String?
+    let division: String?
 
     var id: String { abbrev }
+
+    /// Today's club for this entry, following moves and renames, or nil
+    /// for a defunct franchise.
+    var todayTeam: MLBTeam? {
+        MLBTeam.today(code: abbrev, franchise: franchise, nickname: nick)
+    }
+
+    /// "Red Sox today" under an older name, else nil.
+    var todayCaption: String? {
+        MLBTeam.todayCaption(code: abbrev, franchise: franchise,
+                             nickname: nick, fullName: name)
+    }
 
     /// Season record, or nil when unavailable (0–0 means "not computed").
     var record: String? {
@@ -97,6 +131,22 @@ struct TeamEntry: Codable, Identifiable {
 
 struct TeamsFeed: Codable {
     let updated: String
+    let teams: [TeamEntry]
+}
+
+/// One league or division of a past season, in display order.
+/// Before 1969 each league is one group with an empty division.
+struct SeasonGroupEntry: Codable {
+    let league: String
+    let division: String
+    let abbrevs: [String]
+}
+
+/// A completed season's teams, as published in feed/teams_<year>.json.
+struct SeasonTeamsFeed: Codable {
+    let updated: String
+    let season: String
+    let groups: [SeasonGroupEntry]
     let teams: [TeamEntry]
 }
 

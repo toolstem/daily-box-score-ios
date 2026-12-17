@@ -23,7 +23,7 @@ struct StandingsView: View {
                             .italic()
                             .foregroundStyle(.secondary)
                     }
-                    ForEach(MLBTeam.standingsGroups, id: \.title) { group in
+                    ForEach(feed.teamGroups ?? MLBTeam.standingsGroups, id: \.title) { group in
                         Section {
                             headerRow
                             ForEach(StandingsView.sortedRows(group: group, feed: feed)) { row in
@@ -36,7 +36,7 @@ struct StandingsView: View {
                 }
             }
         }
-        .navigationTitle("Standings")
+        .navigationTitle(feed.teamsSeason.map { "\($0) Standings" } ?? "Standings")
         // Large, left-aligned title like the Box Scores, Teams,
         // Glossary and Settings tabs; it collapses to inline on scroll.
         .navigationBarTitleDisplayMode(.large)
@@ -80,6 +80,21 @@ struct StandingsView: View {
     /// then name.
     @MainActor
     static func sortedRows(group: StandingsGroup, feed: FeedService) -> [StandingsRow] {
+        // An older season: that season's clubs and names, from its file.
+        if feed.teamsSeason != nil {
+            let pastRows: [StandingsRow] = group.abbrevs.compactMap { code in
+                guard let entry = feed.team(abbrev: code) else { return nil }
+                return StandingsRow(abbrev: entry.abbrev, name: entry.name,
+                                    wins: entry.wins, losses: entry.losses)
+            }
+            // Final standings rank by winning percentage: old seasons
+            // had uneven schedules (rainouts were not always made up).
+            return pastRows.sorted { a, b in
+                if a.pct != b.pct { return a.pct > b.pct }
+                if a.wins != b.wins { return a.wins > b.wins }
+                return a.name < b.name
+            }
+        }
         let rows: [StandingsRow] = group.teams.map { team in
             let entry = feed.team(abbrev: team.abbrev)
             return StandingsRow(
@@ -89,7 +104,12 @@ struct StandingsView: View {
                 losses: entry?.losses ?? 0
             )
         }
-        return rows.sorted { a, b in
+        return sortedByRecord(rows)
+    }
+
+    /// Most wins first, then fewest losses, then name.
+    static func sortedByRecord(_ rows: [StandingsRow]) -> [StandingsRow] {
+        rows.sorted { a, b in
             if a.wins != b.wins { return a.wins > b.wins }
             if a.losses != b.losses { return a.losses < b.losses }
             return a.name < b.name
@@ -134,11 +154,17 @@ struct StandingsRow: Identifiable {
 
     var id: String { abbrev }
 
+    /// Winning percentage, ties left out, as baseball counts it.
+    var pct: Double {
+        let games = wins + losses
+        guard games > 0 else { return 0 }
+        return Double(wins) / Double(games)
+    }
+
     /// Winning percentage in the paper's form, e.g. ".525" or "1.000".
     var pctLabel: String {
         let games = wins + losses
         guard games > 0 else { return ".000" }
-        let pct = Double(wins) / Double(games)
         let text = String(format: "%.3f", pct)
         if text.hasPrefix("0") {
             return String(text.dropFirst())

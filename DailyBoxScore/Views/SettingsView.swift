@@ -165,7 +165,7 @@ struct SettingsView: View {
 /// app keeps no copy, so "Data Not Collected" still holds.
 enum Feedback {
     /// The one place the feedback address lives. Change it here.
-    static let email = "feedback@toolstem.com"
+    static let email = "admin@toolstem.com"
 
     /// App, iOS and device details at the bottom of every email.
     static var detailsBlock: String {

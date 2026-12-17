@@ -1,6 +1,9 @@
 import SwiftUI
 
 struct ContentView: View {
+    /// A tapped reminder's paper, shown over whichever tab is open.
+    @ObservedObject private var router = PaperRouter.shared
+
     var body: some View {
         TabView {
             EditionsListView()
@@ -19,6 +22,9 @@ struct ContentView: View {
                 .tabItem {
                     Label("Settings", systemImage: "gear")
                 }
+        }
+        .fullScreenCover(item: $router.request) { request in
+            TodayPaperView(request: request)
         }
     }
 }

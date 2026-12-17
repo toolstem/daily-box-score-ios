@@ -38,12 +38,53 @@ class NotificationManager {
         ) { _, _ in }
     }
 
-    private func reminderContent() -> UNMutableNotificationContent {
+    /// Category and action for the reminder's long-press menu.
+    static let categoryID = "DAILY_PAPER"
+    static let printActionID = "PRINT_TODAY"
+    /// userInfo key holding the edition date (YYYY-MM-DD) to open.
+    static let editionKey = "edition"
+
+    /// Registers "Print today's paper" on the reminder's long-press
+    /// menu. Opens the app, which then opens the print dialog.
+    func registerCategories() {
+        let printAction = UNNotificationAction(
+            identifier: Self.printActionID,
+            title: "Print today's paper",
+            options: [.foreground]
+        )
+        let category = UNNotificationCategory(
+            identifier: Self.categoryID,
+            actions: [printAction],
+            intentIdentifiers: [],
+            options: []
+        )
+        UNUserNotificationCenter.current().setNotificationCategories([category])
+    }
+
+    /// The reminder, carrying the date of the paper it announces (the
+    /// game day before the morning it fires), so tapping it opens that
+    /// paper and never a different one.
+    private func reminderContent(editionDate: String) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
         content.title = "Yesterday's box scores are ready"
         content.body = "Every game from yesterday, with the full box score."
         content.sound = .default
+        content.categoryIdentifier = Self.categoryID
+        content.userInfo = [Self.editionKey: editionDate]
         return content
+    }
+
+    /// YYYY-MM-DD for the day before the given morning, local calendar.
+    private func dayBefore(_ morning: DateComponents) -> String? {
+        let calendar = Calendar.current
+        guard let date = calendar.date(from: morning),
+              let before = calendar.date(byAdding: .day, value: -1, to: date) else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = .current
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: before)
     }
 
     /// The next occurrence of the chosen time: today if it is still
@@ -69,15 +110,17 @@ class NotificationManager {
     /// on, so a new user gets a reminder even before the first schedule
     /// check runs. The next check replaces it with the game-day batch.
     func scheduleDailyReminder(hour: Int? = nil, minute: Int? = nil) {
+        let fire = nextFireDate(
+            hour: hour ?? reminderHour, minute: minute ?? reminderMinute
+        )
+        guard let editionDate = dayBefore(fire) else { return }
         let trigger = UNCalendarNotificationTrigger(
-            dateMatching: nextFireDate(
-                hour: hour ?? reminderHour, minute: minute ?? reminderMinute
-            ),
+            dateMatching: fire,
             repeats: false
         )
         let request = UNNotificationRequest(
             identifier: "daily-box-score-next",
-            content: reminderContent(), trigger: trigger
+            content: reminderContent(editionDate: editionDate), trigger: trigger
         )
         UNUserNotificationCenter.current().add(request)
     }
@@ -110,7 +153,7 @@ class NotificationManager {
             )
             let request = UNNotificationRequest(
                 identifier: "daily-box-score-\(formatter.string(from: morning))",
-                content: reminderContent(), trigger: trigger
+                content: reminderContent(editionDate: gameDate), trigger: trigger
             )
             UNUserNotificationCenter.current().add(request)
         }
@@ -140,5 +183,44 @@ class NotificationManager {
         } else {
             cancelDailyReminder()
         }
+    }
+}
+
+/// Handles a tapped reminder: a plain tap opens that day's paper, the
+/// "Print today's paper" action opens it in the print dialog. Set as
+/// the notification center's delegate at launch (AppDelegate), so a
+/// tap that launches the app is not lost.
+final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = NotificationDelegate()
+
+    // Explicit selectors, so iOS finds these methods by their
+    // Objective-C names whatever the SDK's closure annotations are.
+    @objc(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:)
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let userInfo = response.notification.request.content.userInfo
+        let action = response.actionIdentifier
+        if let date = userInfo[NotificationManager.editionKey] as? String,
+           action == UNNotificationDefaultActionIdentifier
+            || action == NotificationManager.printActionID {
+            let printNow = action == NotificationManager.printActionID
+            Task { @MainActor in
+                PaperRouter.shared.open(date: date, printNow: printNow)
+            }
+        }
+        completionHandler()
+    }
+
+    /// While the app is open, still show the reminder as a banner.
+    @objc(userNotificationCenter:willPresentNotification:withCompletionHandler:)
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .list, .sound])
     }
 }

@@ -202,6 +202,16 @@ struct StandingsGroup {
             .sorted { $0.fullName < $1.fullName }
     }
 
-    /// Section heading, e.g. "AL East".
-    var title: String { "\(league) \(division)" }
+    /// Section heading, e.g. "AL East", or "American League" for a
+    /// season before divisions (1901-1968).
+    var title: String {
+        if division.isEmpty {
+            switch league {
+            case "AL": return "American League"
+            case "NL": return "National League"
+            default: return league
+            }
+        }
+        return "\(league) \(division)"
+    }
 }

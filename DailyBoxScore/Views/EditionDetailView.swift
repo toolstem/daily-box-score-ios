@@ -90,7 +90,10 @@ struct EditionDetailView: View {
                 games = []
             }
             do {
-                boxScores = try await feed.boxScores(for: edition)
+                // Codes from the fresh games index: a cached box score
+                // file with older codes is downloaded again.
+                let codes = Set(games.flatMap { [$0.awayAbbrev, $0.homeAbbrev] }.compactMap { $0 })
+                boxScores = try await feed.boxScores(for: edition, expectedCodes: codes)
             } catch {
                 boxScores = []
             }

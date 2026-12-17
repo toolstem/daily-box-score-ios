@@ -10,63 +10,67 @@ struct TeamsListView: View {
     @EnvironmentObject var feed: FeedService
     @EnvironmentObject var favorites: FavoritesStore
 
+    /// The season on the wheel. nil until the current season loads.
+    @State private var wheelSeason: String?
+
     private var favoriteTeams: [MLBTeam] { favorites.favoriteTeams }
+
+    /// True when the wheel shows an older season.
+    private var isPastSeason: Bool { feed.teamsSeason != nil }
+
+    /// An older season's entries for today's favorite clubs, in the
+    /// order the user starred them (the Brooklyn Dodgers for a starred
+    /// Dodgers). A defunct club (BLA) is never a favorite.
+    private var favoritePastEntries: [TeamEntry] {
+        favorites.favoriteAbbrevs.compactMap { fav in
+            feed.teamEntries.first { $0.todayTeam?.abbrev == fav }
+        }
+    }
 
     var body: some View {
         NavigationStack {
             Group {
-                if feed.isLoadingTeams && feed.teamEntries.isEmpty {
+                if feed.teamsSeasons.isEmpty && feed.isLoadingTeams {
                     ProgressView("Loading teams…")
-                } else if feed.teamEntries.isEmpty {
-                    VStack(spacing: 12) {
-                        Text("Couldn't load teams")
-                            .font(.system(.headline, design: .serif))
-                        Text(feed.teamsErrorMessage ?? "Check your connection and try again.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                        Button("Try Again") {
-                            Task { await feed.loadTeams() }
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                    .padding()
+                } else if feed.teamsSeasons.isEmpty {
+                    errorView
                 } else {
                     List {
                         Section {
-                            NavigationLink(destination: StandingsView()) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Standings")
-                                        .font(.system(.headline, design: .serif))
-                                    Text(StandingsView.throughLabel(feed: feed))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                .padding(.vertical, 2)
-                            }
+                            seasonWheel
+                        } header: {
+                            SectionHeading(text: "Season")
                         }
-                        if !favoriteTeams.isEmpty {
+                        if feed.isLoadingTeams && feed.teamEntries.isEmpty {
                             Section {
-                                ForEach(favoriteTeams) { team in
-                                    teamRow(team)
-                                }
-                            } header: {
-                                SectionHeading(text: "Favorites")
+                                loadingLine
                             }
-                        }
-                        ForEach(MLBTeam.standingsGroups, id: \.title) { group in
+                        } else if feed.teamEntries.isEmpty {
                             Section {
-                                ForEach(group.teams) { team in
-                                    teamRow(team)
+                                seasonErrorRow
+                            }
+                        } else {
+                            Section {
+                                NavigationLink(destination: StandingsView()) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Standings")
+                                            .font(.system(.headline, design: .serif))
+                                        Text(StandingsView.throughLabel(feed: feed))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .padding(.vertical, 2)
                                 }
-                            } header: {
-                                SectionHeading(text: group.title)
+                            }
+                            if isPastSeason {
+                                pastSeasonSections
+                            } else {
+                                currentSeasonSections
                             }
                         }
                     }
                     .refreshable {
-                        feed.teamEntries = []
-                        await feed.loadTeams()
+                        await feed.reloadTeams()
                     }
                 }
             }
@@ -74,6 +78,99 @@ struct TeamsListView: View {
         }
         .task {
             await feed.loadTeams()
+            if wheelSeason == nil {
+                wheelSeason = feed.teamsSeason ?? feed.currentTeamsSeason
+            }
+        }
+    }
+
+    private var errorView: some View {
+        VStack(spacing: 12) {
+            Text("Couldn't load teams")
+                .font(.system(.headline, design: .serif))
+            Text(feed.teamsErrorMessage ?? "Check your connection and try again.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button("Try Again") {
+                Task {
+                    await feed.loadTeams()
+                    if wheelSeason == nil {
+                        wheelSeason = feed.teamsSeason ?? feed.currentTeamsSeason
+                    }
+                }
+            }
+            .buttonStyle(.bordered)
+        }
+        .padding()
+    }
+
+    /// One wheel, 1901 to the current season, like the Year wheel on
+    /// the Box Scores tab. The season loads when the wheel settles.
+    private var seasonWheel: some View {
+        Picker("Season", selection: $wheelSeason) {
+            ForEach(feed.teamsSeasons, id: \.self) { season in
+                Text(season).tag(Optional(season))
+            }
+        }
+        .pickerStyle(.wheel)
+        .frame(maxWidth: .infinity)
+        .frame(height: 110)
+        .task(id: wheelSeason) {
+            guard let season = wheelSeason else { return }
+            // Wait for the wheel to come to rest, so spinning from 2026
+            // to 1975 loads one season, not fifty. A newer pick cancels
+            // this task before the wait ends.
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
+            await feed.selectTeamsSeason(season)
+        }
+    }
+
+    /// "Loading the 1975 season…" while an older season downloads.
+    private var loadingLine: some View {
+        HStack(spacing: 10) {
+            ProgressView()
+            Text("Loading the \(feed.teamsSeason ?? wheelSeason ?? "") season…")
+                .font(.system(.body, design: .serif))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 6)
+    }
+
+    private var seasonErrorRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(feed.teamsErrorMessage ?? "Couldn't load this season. Check your connection and try again.")
+                .font(.system(.body, design: .serif))
+            Button("Try Again") {
+                Task { await feed.loadTeams() }
+            }
+            .buttonStyle(.bordered)
+        }
+        .padding(.vertical, 4)
+    }
+
+    // MARK: Current season
+
+    @ViewBuilder
+    private var currentSeasonSections: some View {
+        if !favoriteTeams.isEmpty {
+            Section {
+                ForEach(favoriteTeams) { team in
+                    teamRow(team)
+                }
+            } header: {
+                SectionHeading(text: "Favorites")
+            }
+        }
+        ForEach(MLBTeam.standingsGroups, id: \.title) { group in
+            Section {
+                ForEach(group.teams) { team in
+                    teamRow(team)
+                }
+            } header: {
+                SectionHeading(text: group.title)
+            }
         }
     }
 
@@ -91,22 +188,89 @@ struct TeamsListView: View {
                         .font(.system(.caption, design: .serif))
                         .foregroundStyle(.secondary)
                 }
-                Button {
-                    favorites.toggle(team)
-                } label: {
-                    Image(systemName: favorites.isFavorite(team) ? "star.fill" : "star")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel(
-                    favorites.isFavorite(team)
-                        ? "Remove \(team.fullName) from favorites"
-                        : "Add \(team.fullName) to favorites"
-                )
+                starButton(for: team, name: team.fullName)
             }
             .padding(.vertical, 4)
         }
+    }
+
+    // MARK: Older seasons
+
+    @ViewBuilder
+    private var pastSeasonSections: some View {
+        let favoriteEntries = favoritePastEntries
+        if !favoriteEntries.isEmpty {
+            Section {
+                ForEach(favoriteEntries) { entry in
+                    pastTeamRow(entry)
+                }
+            } header: {
+                SectionHeading(text: "Favorites")
+            }
+        }
+        ForEach(feed.teamGroups ?? [], id: \.title) { group in
+            Section {
+                ForEach(pastEntries(in: group)) { entry in
+                    pastTeamRow(entry)
+                }
+            } header: {
+                SectionHeading(text: group.title)
+            }
+        }
+    }
+
+    /// A group's clubs in that season, alphabetical by name.
+    private func pastEntries(in group: StandingsGroup) -> [TeamEntry] {
+        group.abbrevs.compactMap { feed.team(abbrev: $0) }
+            .sorted { $0.name < $1.name }
+    }
+
+    /// The season's name (e.g. Brooklyn Dodgers), its record, and a
+    /// grey "Los Angeles Dodgers today" line when the name has changed.
+    /// The star favorites today's club.
+    private func pastTeamRow(_ entry: TeamEntry) -> some View {
+        NavigationLink(destination: TeamDetailView(abbrev: entry.abbrev)) {
+            HStack {
+                Text(entry.abbrev)
+                    .font(.system(.body, design: .serif).weight(.bold))
+                    .frame(width: 44, alignment: .leading)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(entry.name)
+                        .font(.system(.body, design: .serif))
+                    if let caption = entry.todayCaption {
+                        Text(caption)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                if let record = entry.record {
+                    Text(record)
+                        .font(.system(.caption, design: .serif))
+                        .foregroundStyle(.secondary)
+                }
+                if let today = entry.todayTeam {
+                    starButton(for: today, name: today.fullName)
+                }
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    private func starButton(for team: MLBTeam, name: String) -> some View {
+        Button {
+            favorites.toggle(team)
+        } label: {
+            Image(systemName: favorites.isFavorite(team) ? "star.fill" : "star")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(
+            favorites.isFavorite(team)
+                ? "Remove \(name) from favorites"
+                : "Add \(name) to favorites"
+        )
     }
 }
 
@@ -165,13 +329,16 @@ struct TeamDetailView: View {
                             .font(.system(.subheadline, design: .serif))
                         }
                     }
+                    let shown = games
                     Section {
-                        ForEach(games) { game in
-                            gameRow(game)
+                        // Indexed, so two games with the same date and
+                        // score (a doubleheader) never share an id.
+                        ForEach(shown.indices, id: \.self) { index in
+                            gameRow(shown[index])
                         }
                     } header: {
                         SectionHeading(
-                            text: "\(games.count) game\(games.count == 1 ? "" : "s")")
+                            text: "\(shown.count) game\(shown.count == 1 ? "" : "s")")
                     }
                 }
             } else if feed.isLoadingTeams {
@@ -257,12 +424,16 @@ struct TeamDetailView: View {
             isDownloading = true
             defer { isDownloading = false }
             do {
-                let scores = try await feed.boxScores(forDate: game.date)
+                // This club's code in that game: older seasons can change
+                // codes mid-season (LAA to CAL in September 1965).
+                let ownCode = game.code ?? abbrev
+                let scores = try await feed.boxScores(
+                    forDate: game.date, expectedCodes: [ownCode, game.opp])
                 // Match by teams: ha == "vs" means we're home, else away.
                 let match = scores.first {
                     game.ha == "vs"
-                        ? ($0.home.abbrev == abbrev && $0.away.abbrev == game.opp)
-                        : ($0.away.abbrev == abbrev && $0.home.abbrev == game.opp)
+                        ? ($0.home.abbrev == ownCode && $0.away.abbrev == game.opp)
+                        : ($0.away.abbrev == ownCode && $0.home.abbrev == game.opp)
                 }
                 if let match {
                     selectedDateLabel = game.label

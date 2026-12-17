@@ -9,9 +9,27 @@ class FeedService: ObservableObject {
     @Published var isLoading = false
     @Published var errorMessage: String?
 
+    /// Teams of the season shown on the Teams tab: the current season
+    /// (feed/teams.json) unless the Season wheel picked an older one.
     @Published var teamEntries: [TeamEntry] = []
     @Published var isLoadingTeams = false
     @Published var teamsErrorMessage: String?
+
+    /// The older season picked on the Teams tab's Season wheel, or nil
+    /// for the current season.
+    @Published private(set) var teamsSeason: String?
+    /// That older season's leagues and divisions, or nil for the
+    /// current season (which uses MLBTeam.standingsGroups).
+    @Published private(set) var teamGroups: [StandingsGroup]?
+    /// The current season's year, e.g. "2026", once teams.json loads.
+    @Published private(set) var currentTeamsSeason: String?
+
+    /// First season in the archive.
+    static let firstTeamsSeason = 1901
+
+    private var currentTeamsFeed: [TeamEntry] = []
+    /// Older seasons already downloaded this session.
+    private var pastSeasonFeeds: [String: SeasonTeamsFeed] = [:]
 
     private let feedURL = URL(
         string: "https://www.toolstem.com/daily-box-score/feed/editions.json"
@@ -79,11 +97,16 @@ class FeedService: ObservableObject {
 
     /// Full per-game box scores for an edition, for the native game view.
     /// URL pattern: feed/boxscore_<date>.json (built by trim_boxscores.py).
-    func boxScores(for edition: Edition) async throws -> [BoxScoreGame] {
-        try await boxScores(forDate: edition.date)
+    func boxScores(for edition: Edition, expectedCodes: Set<String> = []) async throws -> [BoxScoreGame] {
+        try await boxScores(forDate: edition.date, expectedCodes: expectedCodes)
     }
 
-    func boxScores(forDate date: String) async throws -> [BoxScoreGame] {
+    /// expectedCodes are team codes the caller is about to look for in
+    /// this date's file (from the fresh games index or team log). A
+    /// cached file that is missing any of them was saved before the
+    /// Dec 1, 2026 team-code change (e.g. NYA, now NYY), so it is
+    /// downloaded again instead of failing to open games.
+    func boxScores(forDate date: String, expectedCodes: Set<String> = []) async throws -> [BoxScoreGame] {
         // The date comes from feed data; a bad date must not build a URL.
         guard Self.isValidDateString(date) else {
             throw URLError(.unsupportedURL)
@@ -93,14 +116,15 @@ class FeedService: ObservableObject {
         ) else {
             throw URLError(.unsupportedURL)
         }
-        return try await cachedBoxScores(forDate: date, from: url)
+        return try await cachedBoxScores(forDate: date, from: url, expectedCodes: expectedCodes)
     }
 
     /// Box scores cached on-device (like PDFs) so the native game view
     /// works offline after the first load. A cached file from 1.0.1 has
     /// no batting or pitching totals, so it is stale: refetch it instead
     /// of showing the old trimmed box score forever.
-    private func cachedBoxScores(forDate date: String, from url: URL) async throws -> [BoxScoreGame] {
+    private func cachedBoxScores(forDate date: String, from url: URL,
+                                 expectedCodes: Set<String>) async throws -> [BoxScoreGame] {
         let dir = FileManager.default.urls(
             for: .cachesDirectory, in: .userDomainMask
         )[0]
@@ -109,7 +133,7 @@ class FeedService: ObservableObject {
         if FileManager.default.fileExists(atPath: dest.path),
            let data = try? Data(contentsOf: dest),
            let decoded = try? JSONDecoder().decode([BoxScoreGame].self, from: data) {
-            if isCompleteBoxScores(decoded) {
+            if isCompleteBoxScores(decoded) && hasCodes(expectedCodes, in: decoded) {
                 return decoded
             }
             cached = decoded
@@ -140,22 +164,153 @@ class FeedService: ObservableObject {
         }
     }
 
-    /// Loads the per-team season logs (cached after the first load).
+    /// True when every expected team code appears in the box scores.
+    private func hasCodes(_ codes: Set<String>, in scores: [BoxScoreGame]) -> Bool {
+        guard !codes.isEmpty else { return true }
+        var present = Set<String>()
+        for game in scores {
+            if let away = game.away.abbrev { present.insert(away) }
+            if let home = game.home.abbrev { present.insert(home) }
+        }
+        return codes.isSubset(of: present)
+    }
+
+    /// Loads the team logs for the season on the Teams tab (kept after
+    /// the first load).
     func loadTeams() async {
         guard teamEntries.isEmpty else { return }
+        if let season = teamsSeason {
+            await loadPastSeason(season)
+        } else {
+            await loadCurrentTeams()
+        }
+    }
+
+    /// Pull to refresh: loads the season on the Teams tab again.
+    func reloadTeams() async {
+        if let season = teamsSeason {
+            pastSeasonFeeds[season] = nil
+        } else {
+            currentTeamsFeed = []
+        }
+        teamEntries = []
+        await loadTeams()
+    }
+
+    private func loadCurrentTeams() async {
+        if !currentTeamsFeed.isEmpty {
+            teamEntries = currentTeamsFeed
+            teamsErrorMessage = nil
+            return
+        }
         isLoadingTeams = true
-        defer { isLoadingTeams = false }
+        defer {
+            // A newer pick on the wheel owns the loading state now.
+            if teamsSeason == nil { isLoadingTeams = false }
+        }
         do {
             let (data, response) = try await URLSession.shared.data(from: teamsURL)
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                 throw URLError(.badServerResponse)
             }
             let feed = try JSONDecoder().decode(TeamsFeed.self, from: data)
-            teamEntries = feed.teams
-            teamsErrorMessage = nil
+            currentTeamsFeed = feed.teams
+            if let season = feed.teams.first?.season, Self.isSeasonYear(season) {
+                currentTeamsSeason = season
+            }
+            // The Season wheel may have moved on while this loaded.
+            if teamsSeason == nil {
+                teamEntries = feed.teams
+                teamsErrorMessage = nil
+            }
         } catch {
-            teamsErrorMessage = "Couldn't load teams. Check your connection and try again."
+            if teamsSeason == nil {
+                teamsErrorMessage = "Couldn't load teams. Check your connection and try again."
+            }
         }
+    }
+
+    /// Seasons on the Season wheel, newest first: the current season
+    /// down to 1901. Empty until the current season has loaded.
+    var teamsSeasons: [String] {
+        guard let current = currentTeamsSeason.flatMap({ Int($0) }),
+              current >= Self.firstTeamsSeason else { return [] }
+        return (Self.firstTeamsSeason...current).reversed().map(String.init)
+    }
+
+    /// Shows the given season on the Teams tab. The current season (or
+    /// nil) shows feed/teams.json; an older one downloads
+    /// feed/teams_<year>.json once per session.
+    func selectTeamsSeason(_ season: String?) async {
+        let target: String? = (season == nil || season == currentTeamsSeason) ? nil : season
+        guard target != teamsSeason || teamEntries.isEmpty else { return }
+        teamsSeason = target
+        teamEntries = []
+        teamsErrorMessage = nil
+        // Any load still running for the old pick no longer owns this.
+        isLoadingTeams = false
+        if let target {
+            teamGroups = nil
+            await loadPastSeason(target)
+        } else {
+            teamGroups = nil
+            await loadCurrentTeams()
+        }
+    }
+
+    private func loadPastSeason(_ season: String) async {
+        if let feed = pastSeasonFeeds[season] {
+            applyPastSeason(feed)
+            return
+        }
+        guard Self.isSeasonYear(season),
+              let url = URL(string: "https://www.toolstem.com/daily-box-score/feed/teams_\(season).json"),
+              Self.isAllowedFeedURL(url) else {
+            teamsErrorMessage = "Couldn't load the \(season) season."
+            return
+        }
+        isLoadingTeams = true
+        defer {
+            // A newer pick on the wheel owns the loading state now.
+            if teamsSeason == season { isLoadingTeams = false }
+        }
+        do {
+            let (data, response) = try await URLSession.shared.data(from: url)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                throw URLError(.badServerResponse)
+            }
+            // Validate before keeping it: right season, teams, groups.
+            let feed = try JSONDecoder().decode(SeasonTeamsFeed.self, from: data)
+            guard feed.season == season, !feed.teams.isEmpty, !feed.groups.isEmpty,
+                  feed.teams.allSatisfy({ $0.season == season }) else {
+                throw URLError(.cannotParseResponse)
+            }
+            pastSeasonFeeds[season] = feed
+            if teamsSeason == season {
+                applyPastSeason(feed)
+            }
+        } catch {
+            if teamsSeason == season {
+                teamsErrorMessage = "Couldn't load the \(season) season. Check your connection and try again."
+            }
+        }
+    }
+
+    private func applyPastSeason(_ feed: SeasonTeamsFeed) {
+        guard teamsSeason == feed.season else { return }
+        teamGroups = feed.groups.map {
+            StandingsGroup(league: $0.league, division: $0.division, abbrevs: $0.abbrevs)
+        }
+        teamEntries = feed.teams
+        teamsErrorMessage = nil
+    }
+
+    /// A four-digit season from 1901 through next year.
+    static func isSeasonYear(_ season: String) -> Bool {
+        guard season.count == 4, season.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let year = Int(season) else { return false }
+        let thisYear = Calendar(identifier: .gregorian).component(.year, from: Date())
+        return year >= firstTeamsSeason && year <= thisYear + 1
     }
 
     func team(abbrev: String) -> TeamEntry? {

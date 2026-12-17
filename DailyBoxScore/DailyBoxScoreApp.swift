@@ -1,7 +1,23 @@
 import SwiftUI
+import UIKit
+import UserNotifications
+
+/// Sets up the reminder's tap handling at launch, before any tap that
+/// opened the app is delivered.
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        UNUserNotificationCenter.current().delegate = NotificationDelegate.shared
+        NotificationManager.shared.registerCategories()
+        return true
+    }
+}
 
 @main
 struct DailyBoxScoreApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var feed = FeedService()
     @StateObject private var favorites = FavoritesStore()
     @StateObject private var store = StoreManager()
