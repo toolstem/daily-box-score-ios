@@ -95,6 +95,22 @@ class FeedService: ObservableObject {
         return try JSONDecoder().decode([GameEntry].self, from: data)
     }
 
+    /// The games index for one date (feed/games_<date>.json), for callers
+    /// that have a date but no Edition, like a team's game log. It carries
+    /// the full names printed that day ("Brooklyn Dodgers").
+    func games(forDate date: String) async throws -> [GameEntry] {
+        guard Self.isValidDateString(date),
+              let url = URL(string: "https://www.toolstem.com/daily-box-score/feed/games_\(date).json"),
+              Self.isAllowedFeedURL(url) else {
+            throw URLError(.unsupportedURL)
+        }
+        let (data, response) = try await URLSession.shared.data(from: url)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            throw URLError(.badServerResponse)
+        }
+        return try JSONDecoder().decode([GameEntry].self, from: data)
+    }
+
     /// Full per-game box scores for an edition, for the native game view.
     /// URL pattern: feed/boxscore_<date>.json (built by trim_boxscores.py).
     func boxScores(for edition: Edition, expectedCodes: Set<String> = []) async throws -> [BoxScoreGame] {

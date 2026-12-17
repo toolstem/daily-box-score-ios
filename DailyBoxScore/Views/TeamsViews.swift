@@ -302,6 +302,8 @@ struct TeamDetailView: View {
     @State private var selectedDateLabel = ""
     @State private var selectedPdfURL: URL?
     @State private var selectedPdfPage: Int?
+    @State private var selectedAwayFullName: String?
+    @State private var selectedHomeFullName: String?
 
     private var entry: TeamEntry? { feed.team(abbrev: abbrev) }
 
@@ -376,7 +378,9 @@ struct TeamDetailView: View {
                 game: boxScore,
                 dateLabel: selectedDateLabel,
                 pdfRemoteURL: selectedPdfURL,
-                pdfPage: selectedPdfPage
+                pdfPage: selectedPdfPage,
+                awayFullName: selectedAwayFullName,
+                homeFullName: selectedHomeFullName
             )
         }
         .fullScreenCover(isPresented: $showingPDF) {
@@ -471,6 +475,14 @@ struct TeamDetailView: View {
                     ? byScore[twinsBefore]
                     : (byScore.first ?? candidates.first)
                 if let match {
+                    // Full names as printed that day ("Brooklyn Dodgers"),
+                    // so the game page reads the same as from Box Scores.
+                    // Optional: without them the page still opens.
+                    let names = await fullNames(date: game.date,
+                                                away: match.away.abbrev,
+                                                home: match.home.abbrev)
+                    selectedAwayFullName = names.away
+                    selectedHomeFullName = names.home
                     selectedDateLabel = game.label
                     selectedPdfURL = game.pdfURL
                     selectedPdfPage = game.page
@@ -483,6 +495,18 @@ struct TeamDetailView: View {
                 openPDF(for: game)
             }
         }
+    }
+
+    /// Away and home full names from that date's games index, matched by
+    /// team codes. Both games of a doubleheader carry the same names, so
+    /// the first match is right. Nil names if the index can't be read.
+    private func fullNames(date: String, away: String?, home: String?) async
+        -> (away: String?, home: String?) {
+        guard let away, let home,
+              let entries = try? await feed.games(forDate: date),
+              let entry = entries.first(where: { $0.awayAbbrev == away && $0.homeAbbrev == home })
+        else { return (nil, nil) }
+        return (entry.awayName, entry.homeName)
     }
 
     private func openPDF(for game: TeamGame) {
