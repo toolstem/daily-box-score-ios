@@ -230,7 +230,10 @@ class FeedService: ObservableObject {
                 teamsErrorMessage = nil
             }
         } catch {
-            if teamsSeason == nil {
+            // A cancelled load (the tab went away) is not an error.
+            let cancelled = error is CancellationError
+                || (error as? URLError)?.code == .cancelled
+            if teamsSeason == nil && !cancelled {
                 teamsErrorMessage = "Couldn't load teams. Check your connection and try again."
             }
         }
@@ -293,7 +296,7 @@ class FeedService: ObservableObject {
                   feed.teams.allSatisfy({ $0.season == season }) else {
                 throw URLError(.cannotParseResponse)
             }
-            // Keep a few recent seasons (about 1 MB each), not all.
+            // Cap memory: after 6 seasons (about 1 MB each), start over.
             if pastSeasonFeeds.count >= 6 {
                 pastSeasonFeeds.removeAll()
             }
@@ -320,12 +323,12 @@ class FeedService: ObservableObject {
         teamsErrorMessage = nil
     }
 
-    /// A four-digit season from 1901 through next year.
+    /// A four-digit season from 1901 on. The phone's clock is not
+    /// used, so a wrong date never hides a season.
     static func isSeasonYear(_ season: String) -> Bool {
         guard season.count == 4, season.allSatisfy({ $0.isASCII && $0.isNumber }),
               let year = Int(season) else { return false }
-        let thisYear = Calendar(identifier: .gregorian).component(.year, from: Date())
-        return year >= firstTeamsSeason && year <= thisYear + 1
+        return year >= firstTeamsSeason
     }
 
     func team(abbrev: String) -> TeamEntry? {
