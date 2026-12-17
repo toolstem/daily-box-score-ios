@@ -136,10 +136,7 @@ struct SettingsView: View {
                         Text("Visit the website")
                             .font(.system(.body, design: .serif))
                     }
-                    FeedbackButton(
-                        subject: "Daily Box Score feedback",
-                        messageBody: "\n\n\n----\n" + Feedback.detailsBlock
-                    ) {
+                    FeedbackButton(kind: .feedback) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Send Feedback")
                                 .font(.system(.body, design: .serif))
@@ -158,23 +155,35 @@ struct SettingsView: View {
     }
 }
 
-// MARK: - Feedback email
+// MARK: - Feedback form
 
-/// Feedback and error reports go out as a pre-filled email in the
-/// user's own mail app. Nothing is sent unless they tap Send, and the
-/// app keeps no copy, so "Data Not Collected" still holds.
+/// Feedback and error reports are sent from a form inside the app to
+/// toolstem.com, which emails them to admin@toolstem.com. Only what the
+/// person types (and an optional reply address) is sent, with the app
+/// version, iOS version and device model. Nothing is kept on the phone.
 enum Feedback {
-    /// The one place the feedback address lives. Change it here.
+    /// The address shown if sending fails. Change it here.
     static let email = "admin@toolstem.com"
 
-    /// App, iOS and device details at the bottom of every email.
-    static var detailsBlock: String {
-        let info = Bundle.main.infoDictionary
-        let version = info?["CFBundleShortVersionString"] as? String ?? ""
-        let build = info?["CFBundleVersion"] as? String ?? ""
-        return "App: Daily Box Score \(version) (\(build))\n"
-            + "System: iOS \(UIDevice.current.systemVersion)\n"
-            + "Device: \(deviceModel)"
+    /// Where the form posts. HTTPS only.
+    static let endpoint = URL(string: "https://www.toolstem.com/api/app-feedback")!
+
+    /// App id the server expects for this app.
+    static let appID = "daily-box-score"
+
+    static let maxMessage = 2000
+
+    static var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+    }
+
+    static var build: String {
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
+    }
+
+    @MainActor
+    static var osVersion: String {
+        "iOS \(UIDevice.current.systemVersion)"
     }
 
     /// Model identifier such as "iPhone16,1".
@@ -186,51 +195,278 @@ enum Feedback {
         }
     }
 
-    /// mailto link with subject and body percent-encoded (spaces as %20).
-    static func mailtoURL(subject: String, body: String) -> URL? {
-        var allowed = CharacterSet.urlQueryAllowed
-        allowed.remove(charactersIn: "&=+?#")
-        let s = subject.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
-        let b = body.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
-        return URL(string: "mailto:\(email)?subject=\(s)&body=\(b)")
+    /// A loose check that catches typos, not a full email validator.
+    static func looksLikeEmail(_ text: String) -> Bool {
+        let parts = text.split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty, parts[1].contains("."),
+              !parts[1].hasPrefix("."), !parts[1].hasSuffix("."),
+              !text.contains(" "), text.count <= 254 else { return false }
+        return true
+    }
+
+    enum Kind: String {
+        case feedback
+        case error
+    }
+
+    enum SendResult {
+        case sent
+        case rateLimited
+        case failed
+    }
+
+    private struct Payload: Encodable {
+        let app: String
+        let kind: String
+        let message: String
+        let email: String
+        let appVersion: String
+        let build: String
+        let os: String
+        let device: String
+        let context: String
+        let website: String
+        let elapsedMs: Int
+    }
+
+    /// Posts the form. Never throws; returns what happened.
+    @MainActor
+    static func send(kind: Kind, message: String, email: String,
+                     context: String, elapsedMs: Int) async -> SendResult {
+        let payload = Payload(
+            app: appID, kind: kind.rawValue,
+            message: String(message.prefix(maxMessage)),
+            email: email,
+            appVersion: String(appVersion.prefix(40)),
+            build: String(build.prefix(40)),
+            os: String(osVersion.prefix(40)),
+            device: String(deviceModel.prefix(40)),
+            context: String(context.prefix(300)),
+            website: "",
+            elapsedMs: max(0, elapsedMs)
+        )
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 15
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpShouldHandleCookies = false
+        guard let body = try? JSONEncoder().encode(payload) else { return .failed }
+        request.httpBody = body
+        do {
+            let (_, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else { return .failed }
+            if http.statusCode == 200 { return .sent }
+            if http.statusCode == 429 { return .rateLimited }
+            return .failed
+        } catch {
+            return .failed
+        }
     }
 }
 
-/// A button that opens the user's mail app with the message filled in.
-/// If no mail app can take it, shows the address with a Copy button.
+/// A button that opens the in-app feedback form.
 struct FeedbackButton<Label: View>: View {
-    let subject: String
-    let messageBody: String
+    let kind: Feedback.Kind
+    /// For error reports: "Game: ...\nGame ID: ...". Empty for feedback.
+    var context: String = ""
     @ViewBuilder let label: () -> Label
 
-    @Environment(\.openURL) private var openURL
-    @State private var showingNoMail = false
+    @State private var showingForm = false
 
     var body: some View {
         Button {
-            send()
+            showingForm = true
         } label: {
             label()
         }
-        .alert("No mail app found", isPresented: $showingNoMail) {
-            Button("Copy") {
-                UIPasteboard.general.string = Feedback.email
+        .sheet(isPresented: $showingForm) {
+            FeedbackFormView(kind: kind, context: context)
+        }
+    }
+}
+
+/// The feedback sheet. The X closes it without sending anything.
+struct FeedbackFormView: View {
+    let kind: Feedback.Kind
+    let context: String
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var message = ""
+    @State private var email = ""
+    @State private var isSending = false
+    @State private var didSend = false
+    @State private var showEmailHint = false
+    @State private var failure: Feedback.SendResult?
+    @State private var openedAt = Date()
+    @FocusState private var messageFocused: Bool
+
+    private var title: String {
+        kind == .error ? "Report an Error" : "Send Feedback"
+    }
+
+    private var subtitle: String {
+        guard kind == .error else { return "Questions, ideas, or something to fix." }
+        let first = context.split(separator: "\n").first.map(String.init) ?? ""
+        return first.hasPrefix("Game: ") ? String(first.dropFirst(6)) : first
+    }
+
+    private var placeholder: String {
+        kind == .error ? "What looks wrong?" : "What's on your mind?"
+    }
+
+    private var trimmedMessage: String {
+        message.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var trimmedEmail: String {
+        email.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var remaining: Int {
+        Feedback.maxMessage - message.count
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(title)
+                            .font(.system(.title2, design: .serif).weight(.bold))
+                        if !subtitle.isEmpty {
+                            Text(subtitle)
+                                .font(.system(.caption, design: .serif))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    VStack(alignment: .trailing, spacing: 4) {
+                        TextField(placeholder, text: $message, axis: .vertical)
+                            .font(.system(.body, design: .serif))
+                            .lineLimit(5...10)
+                            .focused($messageFocused)
+                            .padding(12)
+                            .background(Color(.secondarySystemBackground))
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .onChange(of: message) { _, newValue in
+                                if newValue.count > Feedback.maxMessage {
+                                    message = String(newValue.prefix(Feedback.maxMessage))
+                                }
+                            }
+                        if remaining < 200 {
+                            Text("\(max(0, remaining)) left")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        TextField("Your email (optional)", text: $email)
+                            .font(.system(.body, design: .serif))
+                            .keyboardType(.emailAddress)
+                            .textContentType(.emailAddress)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .padding(12)
+                            .background(Color(.secondarySystemBackground))
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .onChange(of: email) { _, _ in showEmailHint = false }
+                        if showEmailHint {
+                            Text("Check the email address, or leave it blank.")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        } else {
+                            Text("Only if you'd like a reply.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Text("Sends your message with the app version and device model. Nothing else.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    if didSend {
+                        Text("Thanks! Your message was sent.")
+                            .font(.system(.body, design: .serif))
+                            .foregroundStyle(Color.accentColor)
+                    }
+
+                    Button {
+                        Task { await send() }
+                    } label: {
+                        Group {
+                            if isSending {
+                                ProgressView()
+                            } else {
+                                Text("Send")
+                                    .font(.system(.headline, design: .serif).weight(.bold))
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(trimmedMessage.isEmpty || isSending || didSend)
+                }
+                .padding()
+                .frame(maxWidth: 600)
+                .frame(maxWidth: .infinity)
             }
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("Email us at \(Feedback.email)")
+            .scrollDismissesKeyboard(.interactively)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .accessibilityLabel("Close without sending")
+                }
+            }
+            .alert("Couldn't send", isPresented: Binding(
+                get: { failure != nil },
+                set: { if !$0 { failure = nil } }
+            )) {
+                Button("Copy Address") {
+                    UIPasteboard.general.string = Feedback.email
+                }
+                Button("OK", role: .cancel) {}
+            } message: {
+                if failure == .rateLimited {
+                    Text("Too many messages at once. Please try again in a minute.")
+                } else {
+                    Text("Please try again, or email us at \(Feedback.email).")
+                }
+            }
+        }
+        .interactiveDismissDisabled(isSending)
+        .onAppear {
+            openedAt = Date()
+            messageFocused = true
         }
     }
 
-    private func send() {
-        guard let url = Feedback.mailtoURL(subject: subject, body: messageBody) else {
-            showingNoMail = true
+    private func send() async {
+        guard !trimmedMessage.isEmpty, !isSending else { return }
+        if !trimmedEmail.isEmpty && !Feedback.looksLikeEmail(trimmedEmail) {
+            showEmailHint = true
             return
         }
-        openURL(url) { accepted in
-            if !accepted {
-                showingNoMail = true
-            }
+        isSending = true
+        let elapsed = Int(Date().timeIntervalSince(openedAt) * 1000)
+        let result = await Feedback.send(
+            kind: kind, message: trimmedMessage, email: trimmedEmail,
+            context: context, elapsedMs: elapsed
+        )
+        isSending = false
+        switch result {
+        case .sent:
+            didSend = true
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            dismiss()
+        case .rateLimited, .failed:
+            failure = result
         }
     }
 }

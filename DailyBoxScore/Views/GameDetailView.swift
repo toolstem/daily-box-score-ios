@@ -64,11 +64,8 @@ struct GameDetailView: View {
                 }
                 // Quiet grey link at the very bottom of the page.
                 FeedbackButton(
-                    subject: "Error report: \(errorReportGameLabel)",
-                    messageBody: "What looks wrong?\n\n\n\n----\n"
-                        + "Game: \(errorReportGameLabel)\n"
-                        + "Game ID: \(game.pk)\n"
-                        + Feedback.detailsBlock
+                    kind: .error,
+                    context: "Game: \(errorReportGameLabel)\nGame ID: \(game.pk)"
                 ) {
                     Text("Report an error")
                         .font(.system(.caption, design: .serif))
